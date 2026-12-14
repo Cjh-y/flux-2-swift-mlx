@@ -153,7 +153,7 @@ public class LoRAEvaluator {
         onProgress?("  LoRA context: \"\(context.name)\" — \(context.description)")
 
         // Load VLM if not already loaded
-        if !FluxTextEncoders.shared.isQwen35VLMLoaded {
+        if !(await FluxTextEncoders.shared.isQwen35VLMLoaded) {
             onProgress?("  Loading Qwen3.5 VLM...")
             let downloader = TextEncoderModelDownloader()
             let vlmPath = try await downloader.downloadQwen35(variant: .qwen35_4B_4bit)
@@ -161,7 +161,7 @@ public class LoRAEvaluator {
         }
 
         // Describe the image with LoRA context for focused description
-        let descResult = try FluxTextEncoders.shared.describeImageForFlux(
+        let descResult = try await FluxTextEncoders.shared.describeImageForFlux(
             image: referenceImage,
             context: "This image is a training reference for a LoRA called \"\(context.name)\". Training goal: \(context.description). Describe the image focusing on what makes this subject unique and what the model needs to learn."
         )
@@ -171,12 +171,12 @@ public class LoRAEvaluator {
         // === Step 2: LLM analyzes LoRA context for trigger word and DOP ===
         onProgress?("[2/5] Analyzing LoRA training context...")
 
-        let analysisResult = try analyzeLoRAContext(context: context)
+        let analysisResult = try await analyzeLoRAContext(context: context)
         onProgress?("  Trigger word: \(analysisResult.triggerWord)")
         onProgress?("  DOP: \(analysisResult.dopRecommended ? "yes (\(analysisResult.dopClass ?? "object"))" : "no")")
 
         // Unload VLM to free memory for generation
-        await MainActor.run { FluxTextEncoders.shared.unloadQwen35VLM() }
+        await FluxTextEncoders.shared.unloadQwen35VLM()
         Memory.clearCache()
 
         // === Step 3: Generate baseline image with base model ===
@@ -211,7 +211,7 @@ public class LoRAEvaluator {
         onProgress?("[4/5] Comparing reference vs baseline...")
 
         // Reload VLM
-        if !FluxTextEncoders.shared.isQwen35VLMLoaded {
+        if !(await FluxTextEncoders.shared.isQwen35VLMLoaded) {
             let downloader = TextEncoderModelDownloader()
             let vlmPath = try await downloader.downloadQwen35(variant: .qwen35_4B_4bit)
             try await FluxTextEncoders.shared.loadQwen35VLM(from: vlmPath.path)
@@ -244,11 +244,7 @@ public class LoRAEvaluator {
         {"scene_score": N, "scene_reason": "what the LoRA needs to learn", "style_score": N, "style_reason": "what differs in style"}
         """
 
-        guard let vlm = FluxTextEncoders.shared.qwen35VLMForEvaluation else {
-            throw Flux2Error.modelNotLoaded("Qwen3.5 VLM not loaded")
-        }
-
-        let compResult = try vlm.generateMultiImage(
+        let compResult = try await FluxTextEncoders.shared.generateMultiImageWithQwen35(
             images: [referenceImage, baselineImage],
             prompt: "Compare these two images for LoRA training evaluation.",
             systemPrompt: comparisonSystemPrompt,
@@ -263,7 +259,7 @@ public class LoRAEvaluator {
         onProgress?("  Style: \(comparison.styleScore)/100 — \(comparison.styleReason)")
 
         // Unload VLM
-        await MainActor.run { FluxTextEncoders.shared.unloadQwen35VLM() }
+        await FluxTextEncoders.shared.unloadQwen35VLM()
 
         // === Step 5: Generate recommendation ===
         onProgress?("[5/5] Generating training recommendation...")
@@ -303,7 +299,7 @@ public class LoRAEvaluator {
     }
 
     /// Use LLM to analyze the LoRA context and suggest trigger word + DOP settings
-    private func analyzeLoRAContext(context: LoRAContext) throws -> ContextAnalysis {
+    private func analyzeLoRAContext(context: LoRAContext) async throws -> ContextAnalysis {
         let analysisPrompt = """
         TASK: Analyze this LoRA training description and provide recommendations.
 
@@ -321,7 +317,7 @@ public class LoRAEvaluator {
         {"trigger_word": "xyz_name", "dop_recommended": true, "dop_class": "cat"}
         """
 
-        let result = try FluxTextEncoders.shared.generateWithQwen35(
+        let result = try await FluxTextEncoders.shared.generateWithQwen35(
             prompt: analysisPrompt,
             systemPrompt: "You are a LoRA training configuration assistant. Output only valid JSON.",
             maxTokens: 100,

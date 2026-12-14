@@ -2089,11 +2089,6 @@ public final class SimpleLoRATrainer {
             let vlmPath = try await downloader.downloadQwen35(variant: .qwen35_4B_4bit)
             try await FluxTextEncoders.shared.loadQwen35VLM(from: vlmPath.path)
 
-            guard let vlm = FluxTextEncoders.shared.qwen35VLMForEvaluation else {
-                print("    Warning: VLM not available, skipping scoring")
-                return nil
-            }
-
             var promptScores: [VLMPromptScore] = []
 
             for (index, promptConfig) in scorablePrompts {
@@ -2122,7 +2117,7 @@ public final class SimpleLoRATrainer {
                 }
 
                 // Compare reference vs generated using VLM (0-100 scale)
-                let result = try vlm.generateMultiImage(
+                let result = try await FluxTextEncoders.shared.generateMultiImageWithQwen35(
                     images: [refCG, valCG],
                     prompt: "Compare these two images for LoRA training evaluation.",
                     systemPrompt: Self.vlmTrainingScoringPrompt,
@@ -2146,7 +2141,7 @@ public final class SimpleLoRATrainer {
                     if FileManager.default.fileExists(atPath: baselinePath.path),
                        let blSource = CGImageSourceCreateWithURL(baselinePath as CFURL, nil),
                        let blCG = CGImageSourceCreateImageAtIndex(blSource, 0, nil) {
-                        let blResult = try vlm.generateMultiImage(
+                        let blResult = try await FluxTextEncoders.shared.generateMultiImageWithQwen35(
                             images: [refCG, blCG],
                             prompt: "Compare these two images for LoRA training evaluation.",
                             systemPrompt: Self.vlmTrainingScoringPrompt,
@@ -2174,7 +2169,7 @@ public final class SimpleLoRATrainer {
             }
 
             // Unload VLM and clear memory
-            await MainActor.run { FluxTextEncoders.shared.unloadQwen35VLM() }
+            await FluxTextEncoders.shared.unloadQwen35VLM()
             eval([])
             try await Task.sleep(nanoseconds: 500_000_000)
             MLX.Memory.clearCache()
@@ -2210,7 +2205,7 @@ public final class SimpleLoRATrainer {
         } catch {
             print("    Warning: VLM scoring failed: \(error.localizedDescription)")
             // Ensure VLM is unloaded even on error
-            await MainActor.run { FluxTextEncoders.shared.unloadQwen35VLM() }
+            await FluxTextEncoders.shared.unloadQwen35VLM()
             MLX.Memory.clearCache()
             return nil
         }

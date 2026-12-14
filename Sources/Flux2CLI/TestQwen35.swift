@@ -103,7 +103,7 @@ struct TestQwen35: AsyncParsableCommand {
             print("Image 2 loaded: \(img2.width)x\(img2.height)")
             print("\n--- FLUX.2 Image Comparison ---")
 
-            let comparison = try FluxTextEncoders.shared.compareImagesForFlux(
+            let comparison = try await FluxTextEncoders.shared.compareImagesForFlux(
                 reference: cgImage!,
                 generated: img2
             ) { token in
@@ -119,7 +119,7 @@ struct TestQwen35: AsyncParsableCommand {
             let totalElapsed = Date().timeIntervalSince(startTime)
             print("\nTotal time: \(String(format: "%.1f", totalElapsed))s")
 
-            await MainActor.run { FluxTextEncoders.shared.unloadQwen35VLM() }
+            await FluxTextEncoders.shared.unloadQwen35VLM()
             return
         }
 
@@ -136,7 +136,7 @@ struct TestQwen35: AsyncParsableCommand {
         print("--- Generation ---")
         let result: GenerationResult
         if let img = cgImage {
-            result = try FluxTextEncoders.shared.analyzeImageWithQwen35(
+            result = try await FluxTextEncoders.shared.analyzeImageWithQwen35(
                 image: img,
                 prompt: prompt,
                 systemPrompt: effectiveSystemPrompt,
@@ -149,7 +149,7 @@ struct TestQwen35: AsyncParsableCommand {
                 return true
             }
         } else {
-            result = try FluxTextEncoders.shared.generateWithQwen35(
+            result = try await FluxTextEncoders.shared.generateWithQwen35(
                 prompt: prompt,
                 systemPrompt: effectiveSystemPrompt,
                 enableThinking: !noThink,
@@ -174,6 +174,6 @@ struct TestQwen35: AsyncParsableCommand {
         print("Total time: \(String(format: "%.1f", totalElapsed))s")
 
         // Cleanup
-        await MainActor.run { FluxTextEncoders.shared.unloadQwen35VLM() }
+        await FluxTextEncoders.shared.unloadQwen35VLM()
     }
 }

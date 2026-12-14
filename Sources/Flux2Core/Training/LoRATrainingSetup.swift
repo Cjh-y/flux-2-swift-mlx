@@ -44,12 +44,12 @@ public class LoRATrainingSetup_API {
     public func describeReferenceForValidation(
         image: CGImage,
         triggerWord: String
-    ) throws -> String {
-        guard FluxTextEncoders.shared.isQwen35VLMLoaded else {
+    ) async throws -> String {
+        guard await FluxTextEncoders.shared.isQwen35VLMLoaded else {
             throw Flux2Error.modelNotLoaded("Qwen3.5 VLM not loaded")
         }
 
-        let result = try FluxTextEncoders.shared.analyzeImageWithQwen35(
+        let result = try await FluxTextEncoders.shared.analyzeImageWithQwen35(
             image: image,
             prompt: "Describe this person's physical appearance for image generation. Focus on: face shape, hair color and style, glasses, clothing, pose, and lighting. Be concise (one paragraph).",
             enableThinking: false,
@@ -65,12 +65,12 @@ public class LoRATrainingSetup_API {
     public func describeReferenceForValidation(
         path: String,
         triggerWord: String
-    ) throws -> String {
+    ) async throws -> String {
         guard let source = CGImageSourceCreateWithURL(URL(fileURLWithPath: path) as CFURL, nil),
               let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else {
             throw Flux2Error.invalidConfiguration("Failed to load image: \(path)")
         }
-        return try describeReferenceForValidation(image: image, triggerWord: triggerWord)
+        return try await describeReferenceForValidation(image: image, triggerWord: triggerWord)
     }
 
     /// Create a complete training setup with VLM evaluation
@@ -118,20 +118,20 @@ public class LoRATrainingSetup_API {
 
         // Step 2: Generate validation prompt from reference
         onProgress?("Generating validation prompt from reference...")
-        if !FluxTextEncoders.shared.isQwen35VLMLoaded {
+        if !(await FluxTextEncoders.shared.isQwen35VLMLoaded) {
             let downloader = TextEncoderModelDownloader()
             let vlmPath = try await downloader.downloadQwen35(variant: .qwen35_4B_4bit)
             try await FluxTextEncoders.shared.loadQwen35VLM(from: vlmPath.path)
         }
 
-        let validationPrompt = try describeReferenceForValidation(
+        let validationPrompt = try await describeReferenceForValidation(
             image: refImage,
             triggerWord: triggerWord
         )
         onProgress?("Validation prompt: \"\(validationPrompt.prefix(80))...\"")
 
         // Unload VLM
-        await MainActor.run { FluxTextEncoders.shared.unloadQwen35VLM() }
+        await FluxTextEncoders.shared.unloadQwen35VLM()
 
         return LoRATrainingSetup(
             referenceImage: refImage,

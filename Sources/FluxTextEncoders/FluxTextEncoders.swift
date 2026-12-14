@@ -21,8 +21,9 @@ import AppKit
 
 // MARK: - Public API
 
-/// Main interface for FLUX.2 text encoder operations
-/// Thread-safe: load/unload on main thread, inference can run on any thread
+/// Main interface for FLUX.2 text encoder operations.
+/// Qwen3.5's non-Sendable model graph is isolated by `Qwen35VLMExecutor`; this
+/// legacy facade's other model state is not made thread-safe by its unchecked conformance.
 public final class FluxTextEncoders: @unchecked Sendable {
     /// Shared singleton instance
     public static let shared = FluxTextEncoders()
@@ -51,8 +52,8 @@ public final class FluxTextEncoders: @unchecked Sendable {
     private var qwen3VLGenerator: Qwen3VLGenerator?
     private var isKleinVLMode: Bool = false
 
-    // Qwen3.5 VLM service
-    private var qwen35VLM: Qwen35VLM?
+    // The actor is the sole owner of the non-Sendable MLX VLM object.
+    private let qwen35VLMExecutor = Qwen35VLMExecutor()
 
     #if canImport(AppKit)
     /// Whether VLM (vision) model is loaded
@@ -72,11 +73,6 @@ public final class FluxTextEncoders: @unchecked Sendable {
     /// Get the loaded Klein variant
     public var kleinVariant: KleinVariant? {
         return loadedKleinVariant
-    }
-
-    /// Access VLM directly for advanced use (e.g., LoRA evaluator custom prompts)
-    public var qwen35VLMForEvaluation: Qwen35VLM? {
-        return qwen35VLM
     }
 
     /// Public comparison parser for use by LoRA evaluator
@@ -411,25 +407,23 @@ public final class FluxTextEncoders: @unchecked Sendable {
 
     /// Whether Qwen3.5 VLM is loaded
     public var isQwen35VLMLoaded: Bool {
-        return qwen35VLM != nil
+        get async {
+            await qwen35VLMExecutor.isLoaded
+        }
     }
 
     /// Load Qwen3.5 VLM from local path
-    @MainActor
     public func loadQwen35VLM(from modelPath: String) async throws {
         FluxDebug.info("[Qwen3.5] Loading VLM from \(modelPath)...")
 
-        Memory.cacheLimit = 512 * 1024 * 1024
-        qwen35VLM = try await Qwen35VLM.load(from: modelPath)
+        try await qwen35VLMExecutor.load(from: modelPath)
 
         FluxDebug.info("[Qwen3.5] VLM loaded successfully")
     }
 
     /// Unload Qwen3.5 VLM
-    @MainActor
-    public func unloadQwen35VLM() {
-        qwen35VLM = nil
-        Memory.clearCache()
+    public func unloadQwen35VLM() async {
+        await qwen35VLMExecutor.unload()
         FluxDebug.log("Qwen3.5 VLM unloaded")
     }
 
@@ -440,7 +434,7 @@ public final class FluxTextEncoders: @unchecked Sendable {
     ///   - systemPrompt: Optional system prompt to guide the analysis style
     ///   - maxTokens: Maximum tokens to generate
     ///   - temperature: Sampling temperature (0 = greedy)
-    ///   - onToken: Streaming callback
+    ///   - onToken: Streaming callback, invoked on the model actor; UI work must hop to MainActor.
     public func analyzeImageWithQwen35(
         image: CGImage,
         prompt: String,
@@ -448,15 +442,16 @@ public final class FluxTextEncoders: @unchecked Sendable {
         enableThinking: Bool = true,
         maxTokens: Int = 512,
         temperature: Float = 0.7,
-        onToken: ((String) -> Bool)? = nil
-    ) throws -> GenerationResult {
-        guard let vlm = qwen35VLM else {
-            throw FluxEncoderError.invalidInput("Qwen3.5 VLM not loaded")
-        }
-        return try vlm.generate(
-            image: image, prompt: prompt, systemPrompt: systemPrompt,
+        onToken: (@Sendable (String) -> Bool)? = nil
+    ) async throws -> GenerationResult {
+        try await qwen35VLMExecutor.generate(
+            image: image,
+            prompt: prompt,
+            systemPrompt: systemPrompt,
             enableThinking: enableThinking,
-            maxTokens: maxTokens, temperature: temperature,
+            maxTokens: maxTokens,
+            temperature: temperature,
+            topP: 0.9,
             onToken: onToken
         )
     }
@@ -468,13 +463,13 @@ public final class FluxTextEncoders: @unchecked Sendable {
         systemPrompt: String? = nil,
         maxTokens: Int = 512,
         temperature: Float = 0.7,
-        onToken: ((String) -> Bool)? = nil
-    ) throws -> GenerationResult {
+        onToken: (@Sendable (String) -> Bool)? = nil
+    ) async throws -> GenerationResult {
         guard let source = CGImageSourceCreateWithURL(URL(fileURLWithPath: path) as CFURL, nil),
               let cgImage = CGImageSourceCreateImageAtIndex(source, 0, nil) else {
             throw FluxEncoderError.invalidInput("Failed to load image: \(path)")
         }
-        return try analyzeImageWithQwen35(
+        return try await analyzeImageWithQwen35(
             image: cgImage, prompt: prompt, systemPrompt: systemPrompt,
             maxTokens: maxTokens, temperature: temperature, onToken: onToken
         )
@@ -487,15 +482,40 @@ public final class FluxTextEncoders: @unchecked Sendable {
         enableThinking: Bool = true,
         maxTokens: Int = 512,
         temperature: Float = 0.7,
-        onToken: ((String) -> Bool)? = nil
-    ) throws -> GenerationResult {
-        guard let vlm = qwen35VLM else {
-            throw FluxEncoderError.invalidInput("Qwen3.5 VLM not loaded")
-        }
-        return try vlm.generate(
-            image: nil, prompt: prompt, systemPrompt: systemPrompt,
+        onToken: (@Sendable (String) -> Bool)? = nil
+    ) async throws -> GenerationResult {
+        try await qwen35VLMExecutor.generate(
+            image: nil,
+            prompt: prompt,
+            systemPrompt: systemPrompt,
             enableThinking: enableThinking,
-            maxTokens: maxTokens, temperature: temperature,
+            maxTokens: maxTokens,
+            temperature: temperature,
+            topP: 0.9,
+            onToken: onToken
+        )
+    }
+
+    /// Generate text from multiple images. Inference is serialized by the Qwen model actor.
+    /// The token callback runs on that actor and must explicitly hop to MainActor for UI updates.
+    public func generateMultiImageWithQwen35(
+        images: [CGImage],
+        prompt: String,
+        systemPrompt: String? = nil,
+        enableThinking: Bool = true,
+        maxTokens: Int = 512,
+        temperature: Float = 0.7,
+        topP: Float = 0.9,
+        onToken: (@Sendable (String) -> Bool)? = nil
+    ) async throws -> GenerationResult {
+        try await qwen35VLMExecutor.generateMultiImage(
+            images: images,
+            prompt: prompt,
+            systemPrompt: systemPrompt,
+            enableThinking: enableThinking,
+            maxTokens: maxTokens,
+            temperature: temperature,
+            topP: topP,
             onToken: onToken
         )
     }
@@ -535,10 +555,10 @@ public final class FluxTextEncoders: @unchecked Sendable {
         image: CGImage,
         context: String? = nil,
         maxTokens: Int = 300,
-        onToken: ((String) -> Bool)? = nil
-    ) throws -> GenerationResult {
+        onToken: (@Sendable (String) -> Bool)? = nil
+    ) async throws -> GenerationResult {
         let prompt = context ?? "Describe this image."
-        return try analyzeImageWithQwen35(
+        return try await analyzeImageWithQwen35(
             image: image,
             prompt: prompt,
             systemPrompt: Self.fluxImageDescriptionSystemPrompt,
@@ -554,13 +574,13 @@ public final class FluxTextEncoders: @unchecked Sendable {
         path: String,
         context: String? = nil,
         maxTokens: Int = 300,
-        onToken: ((String) -> Bool)? = nil
-    ) throws -> GenerationResult {
+        onToken: (@Sendable (String) -> Bool)? = nil
+    ) async throws -> GenerationResult {
         guard let source = CGImageSourceCreateWithURL(URL(fileURLWithPath: path) as CFURL, nil),
               let cgImage = CGImageSourceCreateImageAtIndex(source, 0, nil) else {
             throw FluxEncoderError.invalidInput("Failed to load image: \(path)")
         }
-        return try describeImageForFlux(
+        return try await describeImageForFlux(
             image: cgImage, context: context, maxTokens: maxTokens, onToken: onToken
         )
     }
@@ -609,19 +629,16 @@ public final class FluxTextEncoders: @unchecked Sendable {
     public func compareImagesForFlux(
         reference: CGImage,
         generated: CGImage,
-        onToken: ((String) -> Bool)? = nil
-    ) throws -> FluxImageComparison {
-        guard let vlm = qwen35VLM else {
-            throw FluxEncoderError.invalidInput("Qwen3.5 VLM not loaded")
-        }
-
-        let result = try vlm.generateMultiImage(
+        onToken: (@Sendable (String) -> Bool)? = nil
+    ) async throws -> FluxImageComparison {
+        let result = try await qwen35VLMExecutor.generateMultiImage(
             images: [reference, generated],
             prompt: "Compare these two images.",
             systemPrompt: Self.fluxImageComparisonSystemPrompt,
             enableThinking: false,
             maxTokens: 300,
             temperature: 0,
+            topP: 0.9,
             onToken: onToken
         )
 
@@ -633,8 +650,8 @@ public final class FluxTextEncoders: @unchecked Sendable {
     public func compareImagesForFlux(
         referencePath: String,
         generatedPath: String,
-        onToken: ((String) -> Bool)? = nil
-    ) throws -> FluxImageComparison {
+        onToken: (@Sendable (String) -> Bool)? = nil
+    ) async throws -> FluxImageComparison {
         guard let refSource = CGImageSourceCreateWithURL(URL(fileURLWithPath: referencePath) as CFURL, nil),
               let ref = CGImageSourceCreateImageAtIndex(refSource, 0, nil) else {
             throw FluxEncoderError.invalidInput("Failed to load reference image: \(referencePath)")
@@ -643,7 +660,7 @@ public final class FluxTextEncoders: @unchecked Sendable {
               let gen = CGImageSourceCreateImageAtIndex(genSource, 0, nil) else {
             throw FluxEncoderError.invalidInput("Failed to load generated image: \(generatedPath)")
         }
-        return try compareImagesForFlux(reference: ref, generated: gen, onToken: onToken)
+        return try await compareImagesForFlux(reference: ref, generated: gen, onToken: onToken)
     }
 
     /// Parse comparison result from VLM output (JSON or regex fallback)

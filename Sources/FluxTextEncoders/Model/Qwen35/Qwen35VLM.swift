@@ -283,7 +283,7 @@ public class Qwen35VLM {
 
 extension Qwen35VLM {
     /// Load complete VLM from a model path
-    public static func load(from modelPath: String) async throws -> Qwen35VLM {
+    public static func load(from modelPath: String) async throws -> sending Qwen35VLM {
         let config = try Qwen35Config.load(from: "\(modelPath)/config.json")
 
         // Load language model (skips vision weights)
