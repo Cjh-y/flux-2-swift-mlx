@@ -1,5 +1,6 @@
 import Foundation
 import CoreGraphics
+import MLX
 
 actor Qwen35VLMExecutor {
     private var model: Qwen35VLM?
